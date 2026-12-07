@@ -232,7 +232,7 @@ that runs more than one Python environment has only the first one recorded.
 | `htprovenance-pre` | DAGMan `SCRIPT PRE` hook — emits `job.submitted` |
 | `htprovenance-post` | DAGMan `SCRIPT POST` hook — emits `job.completed`/`job.failed` |
 | `htprovenance-log-monitor` | DAGMan `SERVICE` — tails the HTCondor event log |
-| `htprovenance-query` | Build/query the provenance database; lineage and package lookups |
+| `htprovenance-query` | Build/query the provenance database; lineage and package lookups; scan and profile event logs |
 | `htprovenance-repair` | Repair/backfill existing provenance data |
 | `htprovenance-hash` | Run inside a job: record SHA-256 hashes of its input or output files |
 
@@ -345,6 +345,46 @@ accepts `condor_history` rows from `scan --db`).
 `job.assigned` events record the schedd from `GlobalJobId`. Events captured
 before that have none; `enrich-jobad` skips them with a warning unless
 `--schedd` supplies one.
+
+## Profiling an event log
+
+`htprovenance-query profile` reports where a batch of jobs spent its time, from any
+HTCondor event log. It needs no instrumentation, database or HTCondor install, so it
+runs on a laptop against a log copied off the access point:
+
+```bash
+htprovenance-query profile metl.log
+htprovenance-query profile logs/                        # every *.log under a directory
+htprovenance-query profile metl.log --cluster-id 12345 --top 20
+```
+
+The report covers:
+
+- **Outcomes**: exit codes, signals, removals, and jobs still idle, running or held when
+  the log ends, plus a per-cluster table when the log holds more than one cluster. A
+  log reused across submissions holds every past cluster; `--cluster-id` narrows it.
+- **Where the time went**: each job's turnaround split into queued, input transfer,
+  executing, output transfer, held and other (an attempt's setup and teardown outside
+  transfer and execution), summed and as median, p90 and max per job.
+- **Slowest jobs**, with the same split, where each last ran, and how many attempts.
+- **Resources**: requested against used for memory, disk, CPUs and GPUs, from the
+  usage table in each termination event.
+- **Where jobs ran**: completed and interrupted attempts per GPU model (or host when the
+  slot has no GPU), with execution times.
+- **Problems**: wall time lost to attempts that were evicted, held or removed, failed
+  jobs, and the most common hold, eviction, error and removal reasons, with
+  `slot@host` names masked so one failure on many machines counts together.
+
+`scan` and `profile` read the log through the same reader (`htprovenance/event_log.py`).
+`scan` keeps one flat record per job for the database; `profile` keeps every attempt and
+hold with its timestamps (`htprovenance/job_history.py`). On a 2,550-job production log,
+`job_history` agreed with `htcondor2.JobEventLog` on every job's submit and end times,
+exit code or signal, removal, execution, hold and eviction counts, and memory figures.
+
+Execution starts at whichever of the execute event and finished input transfer comes
+later, since older HTCondor versions log execution before input transfer. An attempt
+replaced by a new one with no eviction or termination in between is counted as `lost`,
+and a `cluster.proc` reused by a later submission is counted as a separate job.
 
 ## Relationship to mldag
 
