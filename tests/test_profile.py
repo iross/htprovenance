@@ -40,7 +40,7 @@ def log(tmp_path: Path) -> Path:
 
 
 def profile(*args: str):
-    return runner.invoke(app, ["profile", *args])
+    return runner.invoke(app, ["profile", *args], env={"COLUMNS": "200"})
 
 
 def test_reports_every_section(log: Path) -> None:
@@ -51,6 +51,29 @@ def test_reports_every_section(log: Path) -> None:
     assert "1 exit 0" in result.output and "1 held" in result.output
     assert "Where the time went" in result.output
     assert "held 1x: Transfer input files failure at execution point <slot>" in result.output
+
+
+def test_summary_spans_submission_to_last_event_and_flags_unfinished(log: Path) -> None:
+    result = profile(str(log))
+
+    assert "still running: 1 of 2 job(s) finished in 1h10m" in result.output
+    assert "2026-07-20 08:00 → 09:10 (first submission → last event)" in result.output
+    assert "1 job(s) still in the queue at the last event" in result.output
+
+
+def test_summary_per_cluster(log: Path) -> None:
+    result = profile(str(log))
+
+    rows = {line.split()[1]: line for line in result.output.splitlines() if line.startswith("│")}
+    assert "1h10m" in rows["10"] and "done" in rows["10"]
+    assert "11m00s" in rows["20"] and "still running" in rows["20"]
+
+
+def test_summary_done_when_every_job_left_the_queue(log: Path) -> None:
+    result = profile(str(log), "--cluster-id", "10")
+
+    assert "done: 1 of 1 job(s) finished in 1h10m" in result.output
+    assert "still in the queue" not in result.output
 
 
 def test_cluster_filter(log: Path) -> None:
