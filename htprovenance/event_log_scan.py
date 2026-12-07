@@ -7,12 +7,14 @@ job.submitted NDJSON, no run_id) still produces a normal HTCondor event log,
 and there's no way to get duration/site/resource-usage out of that log without
 the full pipeline.
 
-scan_event_log() reuses log_monitor.py's regexes/helpers directly (so the two
-never drift on event-log syntax) but needs neither NDJSON events nor a run_id:
-it summarizes each job's lifecycle straight from the event log. Jobs are keyed
+scan_event_log() splits the log into events with event_log.read_event_log (the
+reader job_history's profile report uses too) and pulls fields out of each event
+with log_monitor.py's regexes/helpers (so the two never drift on event-log
+syntax), but needs neither NDJSON events nor a run_id: it summarizes each job's
+lifecycle straight from the event log. Jobs are keyed
 by (cluster_id, proc_id), not cluster_id alone -- a single cluster can hold
 many procs (e.g. `queue N` job arrays; confirmed against a real production
-log with 11 clusters spanning 275 cluster.proc pairs), and log_monitor.py's
+log with 11 clusters spanning 275 cluster.proc pairs), whereas log_monitor.py's
 own _ANY_HEADER_RE discards proc_id entirely since DAGMan-submitted jobs are
 (at least today) always cluster.0, so it never needed it.
 
@@ -37,26 +39,19 @@ differs from its host name).
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import timezone
 from pathlib import Path
 
+from htprovenance.event_log import read_event_log
 from htprovenance.log_monitor import (
     _DAGNODE_RE,
     _SLOTNAME_RE,
-    _TS_NEW,
-    _TS_OLD,
     _accumulate_usage_field,
     _refresh_job_submitted_index,
     _resolve_run_id,
     site_from_slotname,
 )
 
-# Unlike log_monitor._ANY_HEADER_RE, captures proc_id (group 3) too -- see
-# module docstring for why that distinction matters here.
-_JOB_HEADER_RE = re.compile(r"^(\d{3}) \((\d+)\.(\d+)\.\d+\)")
-
-# Codes whose body we care about; anything else's body lines are still
-# collected (in case a block never terminates with "...") but discarded.
 _HELD_CODE = "012"
 _RELEASED_CODE = "013"
 _ABORTED_CODE = "009"
@@ -66,22 +61,6 @@ _ABORTED_CODE = "009"
 #       <128.104.100.44:9618?addrs=...&alias=ap2002.chtc.wisc.edu&noUDP&sock=schedd_1_2>
 # (one line in the log; wrapped here)
 _SUBMIT_ALIAS_RE = re.compile(r"Job submitted from host:\s*<[^>]*[?&]alias=([^&>]+)")
-
-
-def _parse_any_ts(header_line: str) -> str | None:
-    """Return the ISO timestamp on any HTCondor event header line, or None."""
-    m = _TS_NEW.match(header_line)
-    if m:
-        ts = datetime.strptime(m.group(3), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-        return ts.isoformat()
-    m = _TS_OLD.match(header_line)
-    if m:
-        year = datetime.now().year
-        ts = datetime.strptime(f"{year}/{m.group(3)} {m.group(4)}", "%Y/%m/%d %H:%M:%S").replace(
-            tzinfo=timezone.utc
-        )
-        return ts.isoformat()
-    return None
 
 
 def _new_record(cluster_id: int, proc_id: int) -> dict:
@@ -193,38 +172,13 @@ def scan_event_log(
     records: dict[tuple[int, int], dict] = {}
     wanted = set(cluster_ids) if cluster_ids is not None else None
 
-    block_code: str | None = None
-    block_cluster_id: int | None = None
-    block_proc_id: int | None = None
-    block_ts: str | None = None
-    block_lines: list[str] = []
-
-    def flush() -> None:
-        nonlocal block_code, block_cluster_id, block_proc_id, block_ts, block_lines
-        if block_code is not None and block_cluster_id is not None and block_proc_id is not None:
-            if wanted is None or block_cluster_id in wanted:
-                _flush_block(records, block_code, block_cluster_id, block_proc_id, block_ts, block_lines)
-        block_code, block_cluster_id, block_proc_id, block_ts, block_lines = None, None, None, None, []
-
-    for raw_line in log_path.read_text(errors="replace").splitlines():
-        line = raw_line.strip()
-        if not line:
+    for event in read_event_log(log_path):
+        if wanted is not None and event.cluster not in wanted:
             continue
-        if line == "...":
-            flush()
-            continue
-        header = _JOB_HEADER_RE.match(line)
-        if header:
-            flush()  # tolerate a missing "..." terminator on the previous block
-            block_code = header.group(1)
-            block_cluster_id = int(header.group(2))
-            block_proc_id = int(header.group(3))
-            block_ts = _parse_any_ts(line)
-            block_lines = [line]
-            continue
-        if block_code is not None:
-            block_lines.append(line)
-    flush()
+        ts = event.time.replace(tzinfo=timezone.utc).isoformat()
+        # The header's text leads, as the submit host's alias is on the header line.
+        lines = [event.text, *(line.strip() for line in event.body if line.strip())]
+        _flush_block(records, f"{event.code:03d}", event.cluster, event.proc, ts, lines)
 
     if provenance_log_dir is not None:
         job_index: dict[str, str] = {}
