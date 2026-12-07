@@ -101,6 +101,7 @@ class Job:
     cluster: int
     proc: int
     first_seen: datetime
+    last_seen: datetime
     submit: datetime | None = None
     end: datetime | None = None
     runs: list[Run] = field(default_factory=list)
@@ -249,9 +250,10 @@ class JobBuilder:
         # A second submit under the same id is a different job: logs from several access
         # points, or a schedd whose cluster ids restarted, can reuse cluster.proc.
         if job is None or (code == SUBMIT and job.submit is not None):
-            job = Job(cluster=key[0], proc=key[1], first_seen=when)
+            job = Job(cluster=key[0], proc=key[1], first_seen=when, last_seen=when)
             self._live[key] = job
             self.jobs.append(job)
+        job.last_seen = max(job.last_seen, when)
         if handler := self._handlers.get(code):
             handler(job, when, text, body)
 

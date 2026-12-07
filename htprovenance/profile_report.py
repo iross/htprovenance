@@ -108,14 +108,42 @@ def status_markup(job: Job) -> str:
 
 
 def render_header(console: Console, jobs: Sequence[Job], sources: Sequence[str]) -> None:
-    """What was read: how many jobs, from where, over what span."""
+    """What was read: how many jobs, and from where."""
     clusters = {job.cluster for job in jobs}
-    starts = [job.submit or job.first_seen for job in jobs]
     console.print(
         f"[bold]{len(jobs)}[/] job(s) in [bold]{len(clusters)}[/] cluster(s) "
-        f"from [bold]{', '.join(sources)}[/], "
-        f"first submitted {min(starts):%Y-%m-%d %H:%M}\n"
+        f"from [bold]{', '.join(sources)}[/]"
     )
+
+
+def time_span(jobs: Sequence[Job]) -> tuple[datetime, datetime]:
+    """From the first job's submission to the last event any of the jobs logged."""
+    return min(job.submit or job.first_seen for job in jobs), max(job.last_seen for job in jobs)
+
+
+def state_markup(jobs: Sequence[Job]) -> str:
+    """``done`` once every job has left the queue, else ``still running``."""
+    if all(job.finished for job in jobs):
+        return "[green]done[/]"
+    return "[blue]still running[/]"
+
+
+def render_summary(console: Console, jobs: Sequence[Job]) -> None:
+    """How many jobs finished over how long, and whether any are still in the queue."""
+    start, end = time_span(jobs)
+    finished = sum(job.finished for job in jobs)
+    end_format = "%H:%M" if end.date() == start.date() else "%Y-%m-%d %H:%M"
+    console.print(
+        f"{state_markup(jobs)}: [bold]{finished}[/] of [bold]{len(jobs)}[/] job(s) finished "
+        f"in [bold]{fmt_secs((end - start).total_seconds())}[/], "
+        f"{start:%Y-%m-%d %H:%M} → {end:{end_format}} (first submission → last event)"
+    )
+    if finished < len(jobs):
+        console.print(
+            f"[blue]{len(jobs) - finished} job(s) still in the queue[/] at the last event, "
+            "so the span is not final"
+        )
+    console.print()
 
 
 def render_outcomes(console: Console, jobs: Sequence[Job]) -> None:
@@ -137,17 +165,27 @@ def render_clusters(console: Console, jobs: Sequence[Job], log_end: datetime) ->
         by_cluster[job.cluster].append(job)
     if len(by_cluster) < 2:
         return
-    table = Table(title="Clusters", title_style="bold", header_style="bold")
-    for name in ("cluster", "submitted", "jobs", "exit 0", "failed", "removed", "unfinished"):
-        table.add_column(name, justify="left" if name in ("cluster", "submitted") else "right")
+    table = Table(
+        title="Clusters",
+        title_style="bold",
+        header_style="bold",
+        caption="span: first submission to the cluster's last event",
+    )
+    for name in ("cluster", "submitted", "span", "state"):
+        table.add_column(name, justify="right" if name == "span" else "left")
+    for name in ("jobs", "exit 0", "failed", "removed", "unfinished"):
+        table.add_column(name, justify="right")
     table.add_column("median executing", justify="right", style=PHASE_STYLES["executing"])
     table.add_column("median total", justify="right", style="bold")
     for cluster, members in sorted(by_cluster.items(), key=lambda item: item[1][0].first_seen):
         phases = [job.phases(log_end) for job in members]
         counts = Counter(outcome_group(job) for job in members)
+        start, end = time_span(members)
         table.add_row(
             str(cluster),
-            f"{min(j.submit or j.first_seen for j in members):%Y-%m-%d %H:%M}",
+            f"{start:%Y-%m-%d %H:%M}",
+            fmt_secs((end - start).total_seconds()),
+            state_markup(members),
             str(len(members)),
             *(
                 f"[{OUTCOME_STYLES[group]}]{counts[group]}[/]" if counts[group] else "0"
@@ -354,6 +392,7 @@ def render(
 ) -> None:
     """Print the full report."""
     render_header(console, jobs, sources)
+    render_summary(console, jobs)
     render_outcomes(console, jobs)
     render_clusters(console, jobs, log_end)
     render_phases(console, jobs, log_end)

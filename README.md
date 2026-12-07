@@ -360,6 +360,10 @@ htprovenance-query profile metl.log --cluster-id 12345 --top 20
 
 The report covers:
 
+- **Summary**: how many jobs finished over how long, from the first submission to the
+  last event any job logged, and whether the jobs are `done` (all left the queue) or
+  `still running` (some idle, running or held at the last event, so the span will grow).
+  The per-cluster table shows the same span and state for each cluster.
 - **Outcomes**: exit codes, signals, removals, and jobs still idle, running or held when
   the log ends, plus a per-cluster table when the log holds more than one cluster. A
   log reused across submissions holds every past cluster; `--cluster-id` narrows it.
