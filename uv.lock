@@ -74,6 +74,7 @@ source = { editable = "." }
 dependencies = [
     { name = "htcondor", marker = "sys_platform == 'linux'" },
     { name = "pyyaml" },
+    { name = "rich" },
     { name = "typer", version = "0.23.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "typer", version = "0.27.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
@@ -88,6 +89,7 @@ dev = [
 requires-dist = [
     { name = "htcondor", marker = "sys_platform == 'linux'", specifier = ">=25.8.2" },
     { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "rich", specifier = ">=13.0.0" },
     { name = "typer", specifier = ">=0.16.0" },
 ]
 

@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
     "pyyaml>=6.0.2",
+    "rich>=13.0.0",
     "typer>=0.16.0",
     "htcondor>=25.8.2; sys_platform == 'linux'",
 ]

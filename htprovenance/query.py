@@ -7,6 +7,8 @@ Library functions:
 CLI:
     htprovenance-query lineage <checkpoint>   -- print ancestry chain
     htprovenance-query events <run_id>        -- print all events for a run
+    htprovenance-query scan <log>             -- per-job summary of an HTCondor event log
+    htprovenance-query profile <log>          -- where an event log's jobs spent their time
     htprovenance-query db build               -- build/refresh the SQLite database
     htprovenance-query files software <file>  -- what software produced a file
     htprovenance-query files downstream <file> -- what was made from a file
@@ -333,6 +335,65 @@ def scan(
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(1) from exc
         typer.echo(f"Wrote {written} row(s) to {db} (condor_history, source=event_log)")
+
+
+def _expand_logs(paths: list[Path]) -> list[Path]:
+    """Files as given, and every ``*.log`` under each directory."""
+    files: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            files.extend(sorted(path.rglob("*.log")))
+        elif path.exists():
+            files.append(path)
+        else:
+            typer.echo(f"Error: {path}: no such file or directory", err=True)
+            raise typer.Exit(1)
+    return files
+
+
+@app.command()
+def profile(
+    log_files: Annotated[
+        list[Path],
+        typer.Argument(help="HTCondor event log(s) (a submit file's `log`), or directories to search for *.log"),
+    ],
+    cluster_id: Annotated[
+        Optional[list[int]],  # noqa: UP045 -- see db_build's Optional[list[str]] for why
+        typer.Option(help="Only include this cluster_id; repeatable. A reused log holds every past submission"),
+    ] = None,
+    top: Annotated[int, typer.Option(help="How many of the slowest jobs to list")] = 10,
+) -> None:
+    """Report where jobs spent their time, from any HTCondor event log.
+
+    Splits each job's turnaround into queued, input transfer, executing, output
+    transfer, held and other, and reports outcomes, the slowest jobs, requested
+    against used resources, which GPU models or hosts jobs ran on, and the most
+    common hold, eviction, error and removal reasons.
+    """
+    from rich.console import Console
+
+    from htprovenance.event_log import read_event_log
+    from htprovenance.job_history import build_jobs
+    from htprovenance.profile_report import render
+
+    console = Console()
+    events = []
+    sources = []
+    for path in _expand_logs(log_files):
+        found = read_event_log(path)
+        if not found:
+            console.print(f"[yellow]{path}: no job events; is this a job event log?[/]")
+            continue
+        events.extend(found)
+        sources.append(str(path))
+    if cluster_id:
+        wanted = set(cluster_id)
+        events = [event for event in events if event.cluster in wanted]
+    jobs, log_end = build_jobs(events)
+    if not jobs or log_end is None:
+        typer.echo("Error: no jobs found", err=True)
+        raise typer.Exit(1)
+    render(console, jobs, log_end, sources, top)
 
 
 @db_app.command("build")
